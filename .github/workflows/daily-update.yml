@@ -1,32 +1,73 @@
 name: daily-update
 
-# 雲端預演：在 GitHub 的伺服器上跑 pipeline.py，把結果的摘要印出來，供跟電腦端的資料比對。
-# 預設只收集、不上傳。要上傳必須手動勾選 publish，而且要先在 Secrets 放 DBUTLER_TOKEN。
-# 排程：每天台灣時間 07:15（UTC 23:15）自動預演一次，用來觀察櫃買中心會不會擋 GitHub 的機房。
+# 雲端備援：電腦每天 07:00 負責更新。這個工作在台灣時間約 08:00 檢查公開資料是不是今天更新的。
+#   是 → 什麼都不做。
+#   不是（電腦壞了、斷電或鬧鐘沒響）→ 由 GitHub 雲端收集並上傳，最後故意讓工作「失敗」一次，
+#   好讓 GitHub 寄信提醒你：電腦今天沒有更新。
 on:
   schedule:
     - cron: "15 23 * * *"
   workflow_dispatch:
     inputs:
-      publish:
-        description: "要不要把結果上傳到公開的 app-data.json（預演時不要勾）"
+      force:
+        description: "測試用：就算今天已經更新，也強制在雲端跑一次"
         type: boolean
         default: false
+      publish:
+        description: "測試用：強制執行時，要不要把結果上傳到公開的 app-data.json（預設不上傳）"
+        type: boolean
+        default: false
+
+concurrency:
+  group: daily-update
+  cancel-in-progress: false
 
 jobs:
   update:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      TZ: Asia/Taipei   # 讓 pipeline.py 的匯出時間是台灣時間（GitHub 的伺服器預設是 UTC）
+      TZ: Asia/Taipei   # 讓日期與匯出時間都是台灣時間（GitHub 的伺服器預設是 UTC）
     steps:
+      - name: Is today's data already published?
+        id: fresh
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          curl -fsSL --retry 3 --retry-delay 20 -o public.json "https://7788peter.github.io/dividend-butler-data/app-data.json?ts=$(date +%s)" || echo "download failed"
+          python3 - <<'PY'
+          import datetime, json, os
+          today = datetime.datetime.now().date()
+          fresh = False
+          try:
+              d = json.load(open("public.json", encoding="utf-8"))
+              exported = datetime.datetime.fromisoformat(d["meta"]["exportedAt"]).date()
+              print("public exportedAt:", d["meta"]["exportedAt"], "| today:", today)
+              fresh = (exported == today and len(d["securities"]) >= 1000)
+          except Exception as e:
+              print("cannot read the public file:", type(e).__name__, e)
+          if os.environ.get("FORCE") == "true":
+              print("force = true: run anyway")
+              fresh = False
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("fresh=%s\n" % ("true" if fresh else "false"))
+          print("fresh:", fresh)
+          PY
+
+      - name: Nothing to do
+        if: steps.fresh.outputs.fresh == 'true'
+        run: echo "Today's data was already published (by the computer). The cloud backup does nothing."
+
       - uses: actions/checkout@v6
+        if: steps.fresh.outputs.fresh != 'true'
 
       - uses: actions/setup-python@v6
+        if: steps.fresh.outputs.fresh != 'true'
         with:
           python-version: "3.12"
 
       - name: Restore database cache
+        if: steps.fresh.outputs.fresh != 'true'
         uses: actions/cache@v5
         with:
           path: pipeline/dividend.db
@@ -34,12 +75,14 @@ jobs:
           restore-keys: db-
 
       - name: Collect and export
+        if: steps.fresh.outputs.fresh != 'true'
         working-directory: pipeline
         env:
           PYTHONIOENCODING: utf-8
         run: python pipeline.py --export "$RUNNER_TEMP/app-data.json"
 
       - name: Summary of the exported file
+        if: steps.fresh.outputs.fresh != 'true'
         run: |
           python3 - <<'PY'
           import json, os, time
@@ -56,10 +99,10 @@ jobs:
           for label, lst in (("TWSE", tw), ("TPEX", ot)):
               print(label, "with meeting:", cnt(lst, "meeting"), "| with dividends:", cnt(lst, "dividends"), "| with exdiv:", cnt(lst, "exdiv"))
           print("file size (bytes):", os.path.getsize(os.path.join(os.environ["RUNNER_TEMP"], "app-data.json")))
-          print("attribution has 8 datasets:", m["attribution"].count("OpenAPI") + m["attribution"].count("資料集 58285") == 8)
           PY
 
       - name: Keep the file for comparison
+        if: steps.fresh.outputs.fresh != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: app-data-cloud
@@ -67,8 +110,15 @@ jobs:
           retention-days: 3
 
       - name: Publish
-        if: ${{ inputs.publish }}
+        id: publish
+        if: steps.fresh.outputs.fresh != 'true' && (github.event_name == 'schedule' || inputs.publish)
         working-directory: pipeline
         env:
           DBUTLER_TOKEN: ${{ secrets.DBUTLER_TOKEN }}
         run: python publish.py "$RUNNER_TEMP/app-data.json"
+
+      - name: Tell the owner (deliberate failure so GitHub sends an email)
+        if: steps.publish.outcome == 'success'
+        run: |
+          echo "::error::The cloud backup published today's data because the computer did not. Please check the computer (power, BIOS wake-up time, Windows Task Scheduler)."
+          exit 1

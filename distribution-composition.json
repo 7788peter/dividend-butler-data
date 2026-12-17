@@ -1,0 +1,12 @@
+[
+  {"code": "00918", "exDate": "2026-12-18", "cash": 1.55, "items": {"76": 100, "54C": 0}, "status": "預估", "announcedAt": "2026-12-16", "source": "聯合新聞網", "url": "https://udn.com/news/story/123006/9945840"},
+  {"code": "00918", "exDate": "2026-09-18", "cash": 1.75, "items": {"76": 100, "54C": 0}, "status": "預估", "announcedAt": null, "source": "聯合新聞網", "url": "https://udn.com/news/story/123006/9945840"},
+  {"code": "00918", "exDate": "2026-06-18", "cash": 1.26, "items": {"76": 100, "54C": 0}, "status": "預估", "announcedAt": null, "source": "聯合新聞網", "url": "https://udn.com/news/story/123006/9945840"},
+  {"code": "00918", "exDate": "2026-03-19", "cash": 0.62, "items": {"76": 100, "54C": 0}, "status": "預估", "announcedAt": null, "source": "聯合新聞網", "url": "https://udn.com/news/story/123006/9945840"},
+  {"code": "00919", "exDate": "2026-12-16", "cash": 1.25, "items": {"76": 100, "54C": 0}, "status": "預估", "announcedAt": "2026-12-14", "source": "經理人", "url": "https://www.managertoday.com.tw/articles/view/72877"},
+  {"code": "00919", "exDate": "2026-09-16", "cash": 1.1, "items": {"76": 100}, "status": "預估", "announcedAt": null, "source": "數位時代", "url": "https://www.bnext.com.tw/article/93167/00919-dividend-2026-q4"},
+  {"code": "00919", "exDate": "2026-06-16", "cash": 1.0, "items": {"76": 100}, "status": "預估", "announcedAt": null, "source": "數位時代", "url": "https://www.bnext.com.tw/article/93167/00919-dividend-2026-q4"},
+  {"code": "00919", "exDate": "2026-03-17", "cash": 0.78, "items": {"76": 100}, "status": "預估", "announcedAt": null, "source": "數位時代", "url": "https://www.bnext.com.tw/article/93167/00919-dividend-2026-q4"},
+  {"code": "00878", "exDate": "2026-11-17", "cash": 1.25, "items": {"76": 92, "54C": 8}, "status": "預估", "announcedAt": null, "source": "PTT股票資訊站", "url": "https://pttstock.tw/etf-distribution-composition/"},
+  {"code": "0056", "exDate": "2026-10-22", "cash": 1.72, "items": {"76": 82.03, "54C": 17.97}, "status": "預估", "announcedAt": null, "source": "PTT股票資訊站", "url": "https://pttstock.tw/etf-distribution-composition/"}
+]

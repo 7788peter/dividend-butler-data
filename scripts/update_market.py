@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""雲端排程用：更新 dividend.db，並輸出 App 熱更新用的 public/latest_market.json。
+
+用法（在專案任何位置）：
+  python scripts/update_market.py                  # 連官方開放資料
+  python scripts/update_market.py --offline DIR    # 讀 DIR 裡下載好的檔案（測試用）
+
+防呆：
+  - 單一來源失敗只記警告，其他照常；全部失敗才讓工作失敗，且不寫任何檔案。
+  - 新的 JSON 一律疊在上一版上面：抓不到、空值或較舊的資料不會蓋掉原本有效的數字。
+  - 資料沒有變化（休市、重跑）就不改 JSON，排程也就不會產生 commit。
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import pathlib
+import sqlite3
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import pipeline  # noqa: E402
+
+DB_FILE = ROOT / "dividend.db"
+OUT_FILE = ROOT / "public" / "latest_market.json"
+TAIPEI = datetime.timezone(datetime.timedelta(hours=8))
+EXDIV_PER_CODE = 5
+
+# 判斷「資料有沒有變」用的欄位；抓取時間、出表日期這類每次都會變的不算
+DIGEST_QUERIES = (
+    "SELECT code, trade_date, close, change FROM prices",
+    "SELECT code, ex_date, kind, cash_per_share, stock_ratio, dividend_source FROM exdiv_notices",
+    "SELECT code, kind, meet_date, evote, agent FROM meetings",
+    "SELECT code, kind, meet_date, evote, agent FROM meetings_otc",
+    "SELECT code, div_year, period, term, board_date, progress, cash_per_share, income_type FROM dividends",
+    "SELECT code, div_year, period, term, board_date, progress, cash_per_share, income_type FROM dividends_otc",
+    "SELECT code, ex_date, category, pct, status FROM distribution_composition",
+)
+
+
+def warn(msg):
+    # GitHub Actions 會把 ::warning:: 顯示在工作摘要
+    print(("::warning::" if os.environ.get("GITHUB_ACTIONS") else "警告：") + msg, flush=True)
+
+
+def update_db(db, offline):
+    """回傳成功的資料集數量。任何一個失敗都不影響其他，pipeline 不會用壞資料覆蓋舊資料。"""
+    ok = 0
+    for name in pipeline.SOURCES:
+        try:
+            n_in, kept, bad, flagged = pipeline.load(db, name, pipeline.fetch_rows(name, offline))
+            print(f"{name:14s} 讀入 {n_in:5d}  庫內 {kept:5d}  日期無法解析 {bad}  金額異常 {flagged}")
+            ok += 1
+        except Exception as e:
+            db.rollback()
+            warn(f"{name} 失敗，沿用原有資料：{e}")
+    return ok
+
+
+def data_digest(db):
+    h = hashlib.sha256()
+    for q in DIGEST_QUERIES:
+        for row in sorted(db.execute(q).fetchall(), key=repr):
+            h.update(repr(row).encode("utf-8"))
+    return h.hexdigest()
+
+
+def build_market(db, previous):
+    """由資料庫整理出輕量 JSON 的資料部分，再疊在上一版上面。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        full = pathlib.Path(tmp) / "app-data.json"
+        pipeline.export_json(db, full)  # 證券數太少會丟錯，什麼都不寫
+        securities = json.loads(full.read_text(encoding="utf-8"))["securities"]
+
+    quotes = dict(previous.get("quotes", {}))
+    trade_dates = dict(previous.get("trade_dates", {}))
+    exdiv = {code: {e["date"]: e for e in rows} for code, rows in previous.get("exdiv", {}).items()}
+    for s in securities:
+        code, close, date = s["code"], s["close"], s["closeDate"]
+        if close and close > 0 and date and (code not in quotes or date >= quotes[code][1]):
+            quotes[code] = [close, date, s["change"]]
+            market = s["market"]
+            if market and date > trade_dates.get(market, ""):
+                trade_dates[market] = date
+        for e in s["exdiv"]:
+            rows = exdiv.setdefault(code, {})
+            rows[e["date"]] = {**rows.get(e["date"], {}), **{k: v for k, v in e.items() if v not in (None, "")}}
+
+    composition = {code: dict(v) for code, v in previous.get("composition", {}).items()}
+    fresh = {}
+    for code, ex_date, category, pct in db.execute(
+            "SELECT code, ex_date, category, pct FROM distribution_composition ORDER BY code, ex_date, category"):
+        fresh.setdefault((code, ex_date), {})[category] = pct
+    for (code, ex_date), items in fresh.items():
+        composition.setdefault(code, {})[ex_date] = items
+
+    return {
+        "trade_dates": trade_dates,
+        "quotes": dict(sorted(quotes.items())),
+        "exdiv": {code: [rows[d] for d in sorted(rows, reverse=True)[:EXDIV_PER_CODE]]
+                  for code, rows in sorted(exdiv.items()) if rows},
+        "composition": composition,
+    }
+
+
+def read_previous():
+    if not OUT_FILE.exists():
+        return {}
+    # 舊檔壞掉就讓工作失敗：默默從空白開始會弄丟已累積的資料
+    return json.loads(OUT_FILE.read_text(encoding="utf-8"))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--offline", help="下載好的資料檔資料夾（測試用）")
+    a = ap.parse_args()
+
+    previous = read_previous()
+    db = sqlite3.connect(DB_FILE)
+    db.executescript(pipeline.SCHEMA)
+    pipeline.migrate(db)
+    pipeline.load_composition(db)
+    ok = update_db(db, a.offline)
+    if ok == 0:
+        print("所有來源都失敗，保留原有檔案。", file=sys.stderr)
+        return 1
+
+    data = build_market(db, previous)
+    digest = data_digest(db)
+    db.close()
+    if previous.get("db", {}).get("digest") == digest and all(previous.get(k) == v for k, v in data.items()):
+        print("資料沒有變化（可能休市），不更新 JSON。")
+        return 0
+
+    raw = DB_FILE.read_bytes()
+    out = {
+        "schema": 1,
+        "updated_at": datetime.datetime.now(TAIPEI).isoformat(timespec="seconds"),
+        **data,
+        "db": {"file": DB_FILE.name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "digest": digest},
+    }
+    OUT_FILE.parent.mkdir(exist_ok=True)
+    tmp = OUT_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(OUT_FILE)  # 寫完整了才換掉舊檔
+    print(f"已寫入 {OUT_FILE.relative_to(ROOT)}：{len(data['quotes'])} 檔報價，"
+          f"交易日 {data['trade_dates']}，{OUT_FILE.stat().st_size / 1024:.0f} KB")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

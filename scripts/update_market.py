@@ -9,11 +9,13 @@
   - 單一來源失敗只記警告，其他照常；全部失敗才讓工作失敗，且不寫任何檔案。
   - 新的 JSON 一律疊在上一版上面：抓不到、空值或較舊的資料不會蓋掉原本有效的數字。
   - 資料沒有變化（休市、重跑）就不改 JSON，排程也就不會產生 commit。
+  - 寫檔前做數值校驗（sanity_check）：任一項不合理就以代碼 1 結束，不覆蓋原本的 JSON。
 """
 import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import pathlib
 import sqlite3
@@ -28,6 +30,12 @@ DB_FILE = ROOT / "dividend.db"
 OUT_FILE = ROOT / "public" / "latest_market.json"
 TAIPEI = datetime.timezone(datetime.timedelta(hours=8))
 EXDIV_PER_CODE = 5
+SCHEMA_VERSION = 1
+
+# 核心指標：一定要有合法收盤價，且單日漲跌幅在台股漲跌停範圍內（都是國內成分或個股，受 10% 限制）。
+# 海外成分 ETF、新上市股票沒有漲跌幅限制，所以漲跌幅只檢查這幾檔。
+CORE_CODES = ("0050", "0056", "00878", "00918", "00919", "2330")
+MAX_DAILY_MOVE = 0.10
 
 # 判斷「資料有沒有變」用的欄位；抓取時間、出表日期這類每次都會變的不算
 DIGEST_QUERIES = (
@@ -106,6 +114,48 @@ def build_market(db, previous):
     }
 
 
+def is_number(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def sanity_check(db, data):
+    """回傳問題清單；空清單代表通過。"""
+    problems = []
+    for code, q in data["quotes"].items():
+        if not (is_number(q[0]) and q[0] > 0):
+            problems.append(f"{code} 收盤價不合理：{q[0]!r}")
+
+    for code in CORE_CODES:
+        # 同時看資料庫最新一筆：合併時會沿用舊價格，只看輸出會漏掉這次抓到的空值
+        row = db.execute("SELECT trade_date, close FROM prices WHERE code=? ORDER BY trade_date DESC LIMIT 1",
+                         (code,)).fetchone()
+        if row and not (is_number(row[1]) and row[1] > 0):
+            problems.append(f"核心指標 {code} 在 {row[0]} 的收盤價是 {row[1]!r}")
+        q = data["quotes"].get(code)
+        if not q:
+            problems.append(f"核心指標 {code} 沒有收盤價")
+            continue
+        close, date, change = q
+        if not (is_number(close) and close > 0):
+            continue  # 上面已列出
+        previous_close = close - change if is_number(change) else 0
+        if previous_close <= 0 or abs(change) / previous_close > MAX_DAILY_MOVE + 1e-9:
+            problems.append(f"核心指標 {code} 在 {date} 漲跌異常：收盤 {close}、漲跌 {change!r}")
+
+    for code, rows in data["exdiv"].items():
+        for e in rows:
+            cash = e.get("cash")
+            if cash is not None and not (is_number(cash) and cash >= 0):
+                problems.append(f"{code} {e.get('date')} 現金股利不合理：{cash!r}")
+
+    for code, by_date in data["composition"].items():
+        for ex_date, items in by_date.items():
+            for category, pct in items.items():
+                if not (is_number(pct) and 0 <= pct <= 100):
+                    problems.append(f"{code} {ex_date} 組成 {category} 比例不合理：{pct!r}")
+    return problems
+
+
 def read_previous():
     if not OUT_FILE.exists():
         return {}
@@ -129,22 +179,28 @@ def main():
         return 1
 
     data = build_market(db, previous)
+    problems = sanity_check(db, data)
     digest = data_digest(db)
     db.close()
-    if previous.get("db", {}).get("digest") == digest and all(previous.get(k) == v for k, v in data.items()):
+    if problems:
+        for p in problems[:20]:
+            print(("::error::" if os.environ.get("GITHUB_ACTIONS") else "錯誤：") + p, file=sys.stderr)
+        print(f"數值校驗失敗（共 {len(problems)} 項），保留原有的 latest_market.json。", file=sys.stderr)
+        return 1
+    if previous.get("schema_version") == SCHEMA_VERSION and previous.get("db", {}).get("digest") == digest and all(previous.get(k) == v for k, v in data.items()):
         print("資料沒有變化（可能休市），不更新 JSON。")
         return 0
 
-    raw = DB_FILE.read_bytes()
     out = {
-        "schema": 1,
+        "schema": SCHEMA_VERSION,  # 舊版 App 讀這個欄位
+        "schema_version": SCHEMA_VERSION,
         "updated_at": datetime.datetime.now(TAIPEI).isoformat(timespec="seconds"),
         **data,
-        "db": {"file": DB_FILE.name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "digest": digest},
+        "db": {"digest": digest},
     }
     OUT_FILE.parent.mkdir(exist_ok=True)
     tmp = OUT_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
     tmp.replace(OUT_FILE)  # 寫完整了才換掉舊檔
     print(f"已寫入 {OUT_FILE.relative_to(ROOT)}：{len(data['quotes'])} 檔報價，"
           f"交易日 {data['trade_dates']}，{OUT_FILE.stat().st_size / 1024:.0f} KB")

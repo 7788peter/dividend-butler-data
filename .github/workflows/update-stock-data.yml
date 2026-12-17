@@ -29,19 +29,37 @@ jobs:
         with:
           python-version: "3.12"
 
+      # dividend.db 不再 commit（避免倉庫越來越大），改用 Actions 快取接續上次的累積。
+      # 快取不在時用倉庫裡的舊版起跑；除息與組成歷史另外保存在 latest_market.json，不會遺失。
+      - name: Restore database
+        uses: actions/cache/restore@v5
+        with:
+          path: dividend.db
+          key: market-db-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: market-db-
+
+      # 數值校驗失敗時腳本以代碼 1 結束，後面的步驟全部跳過
       - name: Update database and JSON
         run: python scripts/update_market.py
+
+      - name: Save database
+        uses: actions/cache/save@v5
+        with:
+          path: dividend.db
+          key: market-db-${{ github.run_id }}-${{ github.run_attempt }}
 
       # JSON 沒變（休市、重跑）就不 commit
       - name: Commit and push
         run: |
-          if [ -z "$(git status --porcelain -- public/latest_market.json)" ]; then
+          FILES="public/latest_market.json distribution-composition.json"
+          if [ -z "$(git status --porcelain -- $FILES)" ]; then
             echo "No data change."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dividend.db public/latest_market.json
+          git add $FILES
           git commit -m "Update market data ($(date +'%Y-%m-%d %H:%M'))"
+          git checkout -- dividend.db   # 只提交 JSON；資料庫已存進快取
           git pull --rebase --autostash
           git push

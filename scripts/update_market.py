@@ -176,6 +176,7 @@ def main():
     db.executescript(pipeline.SCHEMA)
     pipeline.migrate(db)
     pipeline.load_composition(db)
+    pipeline.load_history(db)
     ok = update_db(db, a.offline)
     if ok == 0:
         print("所有來源都失敗，保留原有檔案。", file=sys.stderr)

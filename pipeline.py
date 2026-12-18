@@ -161,11 +161,25 @@ CREATE TABLE IF NOT EXISTS dividends_otc(
 CREATE TABLE IF NOT EXISTS distribution_composition(
   code TEXT, ex_date TEXT, category TEXT, pct REAL, status TEXT, announced_at TEXT, source TEXT, url TEXT,
   PRIMARY KEY(code, ex_date, category));
+CREATE TABLE IF NOT EXISTS exdiv_history(
+  code TEXT, ex_date TEXT, name TEXT, kind TEXT, cash_per_share REAL, stock_per_share REAL, market TEXT,
+  PRIMARY KEY(code, ex_date));
 """
 
 COMPOSITION_FILE = pathlib.Path(__file__).with_name("distribution-composition.json")
+HISTORY_FILE = pathlib.Path(__file__).with_name("exdiv-history.json")
 COMPOSITION_LABELS = {"54C": "54C 股利所得", "76": "76 財產交易所得（資本利得）", "equalization": "收益平準金",
                       "capital": "資本公積", "overseas": "海外營利所得", "interest": "利息所得"}
+
+
+def load_history(db):
+    """近 5 年歷史除權息：exdiv-history.json（scripts/build_history.py 產生，列 = [代號, 除息日, 名稱, 權/息, 現金, 股票, 市場]）。
+    檔案不在就略過；資料庫是新的也能從檔案還原。"""
+    if not HISTORY_FILE.exists():
+        return
+    rows = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+    db.executemany("INSERT OR REPLACE INTO exdiv_history VALUES(?,?,?,?,?,?,?)", rows)
+    db.commit()
 
 
 def load_composition(db):
@@ -531,6 +545,13 @@ def export_json(db, path):
             e["exdiv"].append({"date": d, "kind": kind, "cash": cash, **({"stock": stock} if stock else {}),
                                **({"source": source} if source else {})})
 
+    # 近 5 年歷史除權息（scripts/build_history.py 載入）：[除息日, 權/息, 每股現金, 每股股票股利]，沒有的欄位是 null
+    since = datetime.date.today().replace(year=datetime.date.today().year - 5).isoformat()
+    for code, d, kind, cash, stock in db.execute(
+            "SELECT code, ex_date, kind, cash_per_share, stock_per_share FROM exdiv_history WHERE ex_date>? ORDER BY code, ex_date DESC", (since,)):
+        if code in securities:
+            securities[code].setdefault("history", []).append([d, kind, cash, stock if stock else None])
+
     if len(securities) < 500:
         raise RuntimeError(f"匯出中止：只有 {len(securities)} 檔證券，資料庫看起來是空的")
     pd = dict(db.execute("SELECT market, MAX(trade_date) FROM prices GROUP BY market").fetchall())
@@ -593,6 +614,7 @@ def main():
     db.executescript(SCHEMA)
     migrate(db)
     load_composition(db)
+    load_history(db)
     failed = False
     for name in SOURCES:
         try:

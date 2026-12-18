@@ -43,8 +43,8 @@ DIGEST_QUERIES = (
     "SELECT code, ex_date, kind, cash_per_share, stock_ratio, dividend_source FROM exdiv_notices",
     "SELECT code, kind, meet_date, evote, agent FROM meetings",
     "SELECT code, kind, meet_date, evote, agent FROM meetings_otc",
-    "SELECT code, div_year, period, term, board_date, progress, cash_per_share, income_type FROM dividends",
-    "SELECT code, div_year, period, term, board_date, progress, cash_per_share, income_type FROM dividends_otc",
+    "SELECT code, div_year, period, term, board_date, progress, cash_per_share, income_type, stock_per_share FROM dividends",
+    "SELECT code, div_year, period, term, board_date, progress, cash_per_share, income_type, stock_per_share FROM dividends_otc",
     "SELECT code, ex_date, category, pct, status FROM distribution_composition",
 )
 
@@ -147,6 +147,9 @@ def sanity_check(db, data):
             cash = e.get("cash")
             if cash is not None and not (is_number(cash) and cash >= 0):
                 problems.append(f"{code} {e.get('date')} 現金股利不合理：{cash!r}")
+            stock = e.get("stock")
+            if stock is not None and not (is_number(stock) and 0 < stock <= 100):
+                problems.append(f"{code} {e.get('date')} 股票股利不合理：{stock!r}")
 
     for code, by_date in data["composition"].items():
         for ex_date, items in by_date.items():

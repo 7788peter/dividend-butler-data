@@ -135,6 +135,7 @@ CREATE TABLE IF NOT EXISTS dividends(
   code TEXT, name TEXT, progress TEXT, div_year TEXT, period TEXT, term TEXT,
   board_date TEXT, meet_date TEXT, cash_per_share REAL, asof TEXT,
   earnings_cash REAL, legal_reserve_cash REAL, capital_reserve_cash REAL, income_type TEXT,
+  stock_per_share REAL,
   PRIMARY KEY(code, div_year, period, term, board_date));
 CREATE TABLE IF NOT EXISTS exdiv_notices(
   code TEXT, ex_date TEXT, name TEXT, kind TEXT, cash_per_share REAL, stock_ratio REAL,
@@ -155,6 +156,7 @@ CREATE TABLE IF NOT EXISTS dividends_otc(
   code TEXT, name TEXT, progress TEXT, div_year TEXT, period TEXT, term TEXT,
   board_date TEXT, meet_date TEXT, cash_per_share REAL, asof TEXT,
   earnings_cash REAL, legal_reserve_cash REAL, capital_reserve_cash REAL, income_type TEXT,
+  stock_per_share REAL,
   PRIMARY KEY(code, div_year, period, term, board_date));
 CREATE TABLE IF NOT EXISTS distribution_composition(
   code TEXT, ex_date TEXT, category TEXT, pct REAL, status TEXT, announced_at TEXT, source TEXT, url TEXT,
@@ -294,6 +296,9 @@ def income_type(parts):
     return "、".join(f"{label} {v:g} 元" for label, v in used) or None
 
 
+STOCK_FIELDS = ("股東配發-盈餘轉增資配股(元/股)", "股東配發-法定盈餘公積轉增資配股(元/股)", "股東配發-資本公積轉增資配股(元/股)")
+
+
 def norm_dividends(rows):
     asof = roc_to_iso(rows[0]["出表日期"])
     out, bad, flagged = [], 0, 0
@@ -304,21 +309,24 @@ def norm_dividends(rows):
         cash = round(sum(p for p in parts if p is not None), 4) if any(p is not None for p in parts) else None
         if cash is not None and not (0 <= cash <= 1000):
             flagged += 1
+        # 每股股票股利（元/股）= 盈餘轉增資 + 法定盈餘公積轉增資 + 資本公積轉增資；欄位缺或全空就是 None
+        sp = [num(r.get(k)) for k in STOCK_FIELDS]
+        stock = round(sum(x for x in sp if x is not None), 4) if any(x is not None for x in sp) else None
         b = roc_to_iso(r["董事會（擬議）股利分派日"])
         bad += (b is None)
         b = b or ""  # 主鍵欄位不能是 NULL，否則重複執行會產生重複資料；空字串代表日期不明
         m = roc_to_iso(r["股東會日期"])
         out.append((r["公司代號"].strip(), r["公司名稱"].strip(), clean(r["決議（擬議）進度"]),
                     r["股利年度"].strip(), r["股利所屬年(季)度"].strip(), r["期別"].strip(),
-                    b, m, cash, asof, *parts, income_type(parts)))
+                    b, m, cash, asof, *parts, income_type(parts), stock))
     return out, bad, flagged
 
 
 NORMALIZERS = {"meetings": (norm_meetings, "meetings", 7),
                "notices": (norm_notices, "meeting_notices", 7),
-               "dividends": (norm_dividends, "dividends", 14),
+               "dividends": (norm_dividends, "dividends", 15),
                "meetings_otc": (norm_meetings, "meetings_otc", 7),
-               "dividends_otc": (norm_dividends, "dividends_otc", 14)}
+               "dividends_otc": (norm_dividends, "dividends_otc", 15)}
 
 
 def load(db, name, rows):
@@ -424,7 +432,7 @@ def load_quotes(db, name, rows):
 def migrate(db):
     """舊版資料庫缺的欄位補上（只新增欄位，不動原有資料；可重複執行）。"""
     parts = (("earnings_cash", "REAL"), ("legal_reserve_cash", "REAL"), ("capital_reserve_cash", "REAL"),
-             ("income_type", "TEXT"))
+             ("income_type", "TEXT"), ("stock_per_share", "REAL"))
     for table, added in (("dividends", parts), ("dividends_otc", parts),
                          ("exdiv_notices", (("dividend_source", "TEXT"),))):
         have = [r[1] for r in db.execute(f"PRAGMA table_info({table})")]
@@ -452,6 +460,24 @@ def meeting_for(db, code):
     row = db.execute("SELECT meet_date, kind, evote, agent FROM meetings WHERE code=? "
                      "ORDER BY meet_date DESC LIMIT 1", (code,)).fetchone()
     return row
+
+
+def stock_for_exdiv(db, code, kind, ex_date, cash):
+    """這次除權的每股股票股利（元/股）；查不到就回傳 None，App 顯示「待公告」，不推算。
+    預告表的配股率單位無法驗證，改用股利分派情形（元/股）：找除權日前 300 天內、董事會日不晚於除權日、
+    有配股且現金股利和預告表相同的決議；符合的決議配股金額必須只有一種，否則寧可不填（可能對錯期別）。
+    只有「權」或「權息」才會有。"""
+    if "權" not in (kind or ""):
+        return None
+    start = (datetime.date.fromisoformat(ex_date) - datetime.timedelta(days=300)).isoformat()
+    found = set()
+    for table in ("dividends", "dividends_otc"):
+        for stock, board_cash in db.execute(
+                f"SELECT stock_per_share, cash_per_share FROM {table} WHERE code=? AND stock_per_share > 0 "
+                "AND board_date != '' AND board_date <= ? AND board_date >= ?", (code, ex_date, start)):
+            if abs((board_cash or 0) - (cash or 0)) <= 1e-6:
+                found.add(round(stock, 4))
+    return found.pop() if len(found) == 1 else None
 
 
 def export_json(db, path):
@@ -500,8 +526,10 @@ def export_json(db, path):
         parts = db.execute("SELECT category, pct FROM distribution_composition WHERE code=? AND ex_date=? AND pct>0 "
                            "ORDER BY pct DESC", (code, d)).fetchall()
         source = source or "、".join(f"{COMPOSITION_LABELS[k]} {v:g}%" for k, v in parts)
+        stock = stock_for_exdiv(db, code, kind, d, cash)
         if len(e["exdiv"]) < 5:
-            e["exdiv"].append({"date": d, "kind": kind, "cash": cash, **({"source": source} if source else {})})
+            e["exdiv"].append({"date": d, "kind": kind, "cash": cash, **({"stock": stock} if stock else {}),
+                               **({"source": source} if source else {})})
 
     if len(securities) < 500:
         raise RuntimeError(f"匯出中止：只有 {len(securities)} 檔證券，資料庫看起來是空的")

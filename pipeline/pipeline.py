@@ -75,7 +75,15 @@ EXDIV_FIELDS = {
                   "CashDividend", "StockDividendRatio"),
 }
 # 選用資料集：失敗只記錄，不讓整次更新算失敗（避免它出問題時連上市資料都上傳不了）
-OPTIONAL_SOURCES = {"exdiv_otc", "meetings_otc", "dividends_otc"}
+OPTIONAL_SOURCES = {"exdiv_otc", "meetings_otc", "dividends_otc", "notices"}
+
+SOURCES["notices"] = {  # 上市公司股東會公告-召集公告彙總表：含停止過戶起訖日（櫃買沒有對應的開放資料集）
+    "path": "/opendata/t187ap38_L",
+    "csv": "t187ap38_L.csv",
+    "timeout": 60,
+    "need": ["出表日期", "公司代號", "公司名稱", "股東常(臨時)會日期-常或臨時", "股東常(臨時)會日期-日期",
+             "停止過戶起訖日期-起", "停止過戶起訖日期-訖", "公告日期"],
+}
 
 SOURCES["meetings_otc"] = {  # 上櫃公司召開股東常 (臨時) 會日期、地點及採用電子投票情形等資料彙總表
     "base": TPEX_OPENAPI,
@@ -136,6 +144,9 @@ CREATE TABLE IF NOT EXISTS prices(
 CREATE TABLE IF NOT EXISTS runs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, at TEXT, rows_in INTEGER,
   rows_kept INTEGER, bad_dates INTEGER, flagged INTEGER, status TEXT);
+CREATE TABLE IF NOT EXISTS meeting_notices(
+  code TEXT, kind TEXT, meet_date TEXT, close_start TEXT, close_end TEXT, announced TEXT, asof TEXT,
+  PRIMARY KEY(code, kind, meet_date));
 CREATE TABLE IF NOT EXISTS meetings_otc(
   code TEXT, name TEXT, kind TEXT, meet_date TEXT, evote TEXT, agent TEXT, asof TEXT,
   PRIMARY KEY(code, kind, meet_date));
@@ -238,6 +249,20 @@ def norm_meetings(rows):
     return out, bad, 0
 
 
+def norm_notices(rows):
+    asof = roc_to_iso(rows[0]["出表日期"])
+    out, bad = [], 0
+    for r in rows:
+        d = roc_to_iso(r["股東常(臨時)會日期-日期"])
+        if d is None:  # 沒有開會日期就無法對應到股東會，略過
+            bad += 1
+            continue
+        out.append((r["公司代號"].strip(), r["股東常(臨時)會日期-常或臨時"].strip(), d,
+                    roc_to_iso(r["停止過戶起訖日期-起"]), roc_to_iso(r["停止過戶起訖日期-訖"]),
+                    roc_to_iso(r["公告日期"]), asof))
+    return out, bad, 0
+
+
 def norm_dividends(rows):
     asof = roc_to_iso(rows[0]["出表日期"])
     out, bad, flagged = [], 0, 0
@@ -280,6 +305,7 @@ def norm_dividends_otc(rows):
 
 
 NORMALIZERS = {"meetings": (norm_meetings, "meetings", 7),
+               "notices": (norm_notices, "meeting_notices", 7),
                "dividends": (norm_dividends, "dividends", 10),
                "meetings_otc": (norm_meetings, "meetings_otc", 7),
                "dividends_otc": (norm_dividends, "dividends_otc", 10)}
@@ -439,6 +465,10 @@ def export_json(db, path):
         e = sec(code, name)
         if e["meeting"] is None:
             e["meeting"] = {"date": d, "kind": kind, "evote": evote, "agent": agent}
+            n = db.execute("SELECT close_start, close_end FROM meeting_notices WHERE code=? AND meet_date=? "
+                           "AND close_start IS NOT NULL ORDER BY announced DESC LIMIT 1", (code, d)).fetchone()
+            if n:  # 官方公告的停止過戶期間；沒有公告就不輸出，App 繼續用推算值
+                e["meeting"]["closeStart"], e["meeting"]["closeEnd"] = n
     for code, name, kind, d, cash in db.execute(
             "SELECT code, name, kind, ex_date, cash_per_share FROM exdiv_notices ORDER BY code, ex_date DESC"):
         e = sec(code, name)

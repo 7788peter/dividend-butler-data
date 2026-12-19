@@ -105,12 +105,28 @@ def build_market(db, previous):
     for (code, ex_date), items in fresh.items():
         composition.setdefault(code, {})[ex_date] = items
 
+    meetings = {}
+    cutoff = (datetime.datetime.now(TAIPEI).date() - datetime.timedelta(days=7)).isoformat()
+    for s in securities:
+        m = s.get("meeting")
+        if not m or not m.get("date") or m["date"] < cutoff:
+            continue
+        meetings[s["code"]] = {
+            "date": m["date"],
+            "kind": m.get("kind") or "",
+            "meetingType": m.get("meetingType") or pipeline.meeting_type(m.get("kind")),
+            "evote": m.get("evote") or "",
+            "agent": m.get("agent") or "",
+            **{k: m[k] for k in ("closeStart", "closeEnd") if m.get(k)},
+        }
+
     return {
         "trade_dates": trade_dates,
         "quotes": dict(sorted(quotes.items())),
         "exdiv": {code: [rows[d] for d in sorted(rows, reverse=True)[:EXDIV_PER_CODE]]
                   for code, rows in sorted(exdiv.items()) if rows},
         "composition": composition,
+        "meetings": dict(sorted(meetings.items())),  # 即將召開（含近 7 天內）的股東會；meetingType = regular 常會／special 臨時會
     }
 
 
@@ -150,6 +166,13 @@ def sanity_check(db, data):
             stock = e.get("stock")
             if stock is not None and not (is_number(stock) and 0 < stock <= 100):
                 problems.append(f"{code} {e.get('date')} 股票股利不合理：{stock!r}")
+
+    for code, m in data.get("meetings", {}).items():
+        mt = m.get("meetingType")
+        if mt not in ("regular", "special"):
+            problems.append(f"{code} 股東會缺少或不合法的 meetingType：{mt!r}")
+        elif ("臨時" in m.get("kind", "")) != (mt == "special"):
+            problems.append(f"{code} {m.get('date')} 股東會 kind「{m.get('kind')}」與 meetingType {mt} 不一致")
 
     for code, by_date in data["composition"].items():
         for ex_date, items in by_date.items():

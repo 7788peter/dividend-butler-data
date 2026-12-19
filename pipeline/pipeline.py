@@ -423,6 +423,12 @@ def migrate(db):
 
 
 # ---------- App 取用的查詢 ----------
+def meeting_type(kind):
+    """會議類型：原始資料「股東常(臨時)會」欄位含「臨時」字樣就是股東臨時會（special），其餘一律是股東常會（regular）。
+    同一家公司同一年可能先開常會、下半年再開臨時會，App 靠這個欄位把兩場的投票狀態與憑證分開存。"""
+    return "special" if "臨時" in (kind or "") else "regular"
+
+
 def meeting_for(db, code):
     """回傳已公告的股東會日期；沒有就回傳 None，App 顯示「待確認」，不自行推測。"""
     row = db.execute("SELECT meet_date, kind, evote, agent FROM meetings WHERE code=? "
@@ -464,7 +470,7 @@ def export_json(db, path):
             "ORDER BY code, meet_date DESC"):
         e = sec(code, name)
         if e["meeting"] is None:
-            e["meeting"] = {"date": d, "kind": kind, "evote": evote, "agent": agent}
+            e["meeting"] = {"date": d, "kind": kind, "meetingType": meeting_type(kind), "evote": evote, "agent": agent}
             n = db.execute("SELECT close_start, close_end FROM meeting_notices WHERE code=? AND meet_date=? "
                            "AND close_start IS NOT NULL ORDER BY announced DESC LIMIT 1", (code, d)).fetchone()
             if n:  # 官方公告的停止過戶期間；沒有公告就不輸出，App 繼續用推算值

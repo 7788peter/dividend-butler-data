@@ -1,6 +1,6 @@
 # dividend-butler-data
 
-「配息管家」App 使用的資料檔，由後台每天整理後更新：
+「配息總管」App 使用的資料檔，由後台每天整理後更新：
 
 - `app-data.json`：證券清單、股利、股東會與除息資料。
 - `public/latest_market.json`：收盤價、除息預告與配息組成（輕量熱更新檔）。

@@ -1,0 +1,71 @@
+{
+  "_說明": "集保「股東e票通」網頁點擊規則的雲端熱更新檔。放在資料倉庫 public/tdcc_rules.json（與 latest_market.json 同資料夾），App 啟動連投時以 HTTPS 下載、通過檢核才採用並快取在手機。推上 GitHub 約 5 分鐘內生效，不必重新送審。底線開頭的欄位（_xxx）App 會忽略，可放心當註解寫。",
+  "_生效條件": "只有 rules 或 flow 至少一項有內容才會採用。現在 rules 是空的 = 沒有啟用，App 維持原本行為（使用者自己在網頁投票，按『手動投完這檔』存證）。緊急關閉：把 rules 清空、刪掉 flow 後推上去，手機下次連線就會清掉舊快取。",
+  "_安全檢核": "任何選擇器或文字含 password、pwd、pin、otp、captcha、cert、token、secret、密碼、憑證、驗證碼、金鑰、身分證、自然人 的整份檔案會被 App 丟棄（改用快取）。規則只能描述『找哪個元素、點哪個按鈕』，不是 JavaScript，不會執行遠端傳來的程式碼。登入、驗證碼、憑證 PIN 一律由使用者親自操作。",
+
+  "schema_version": 1,
+  "_schema_version說明": "固定填 1，其他值整份丟棄。",
+  "rules_version": 0,
+  "_rules_version說明": "你自己遞增的整數版本號（0 = 範本，尚未啟用）。只用來顯示與除錯，開發者工具列會顯示目前手機吃到第幾版。",
+  "updated_at": "2026-12-20T00:00:00+08:00",
+  "_updated_at說明": "必填字串，建議填台灣時間的修改時間。",
+  "settle_ms": 1500,
+  "_settle_ms說明": "每次換頁後等待網頁畫好再開始操作的毫秒數（0～10000，預設 1500）。",
+  "step_ms": 400,
+  "_step_ms說明": "每個步驟之間的間隔毫秒數（0～5000，預設 300）。",
+
+  "semi": {
+    "_說明": "半自動／連投腳本（semiAutoVote.ts）要找的按鈕與頁籤文字。內建值是依文字比對的猜測，真實集保用字不同時在這裡覆寫；沒寫的欄位沿用內建。每段文字 ≤20 字，陣列 ≤8 段。",
+    "unvotedTab": "未投票",
+    "logout": "登出",
+    "voteBtn": "投票",
+    "queryBtn": "查詢",
+    "submitBtns": ["送出投票", "送出", "確認", "下一步"],
+    "confirmBtns": ["確認", "確定", "是", "送出"],
+    "doneTexts": ["投票完成"]
+  },
+
+  "list_return": {
+    "_說明": "一檔投完、截圖後回到議案列表的方式：selector、text、url（必須 https）三選一以上。都不填就回到入口網址。目前為範本，請在確認真實網頁後再填。",
+    "text": "返回列表"
+  },
+
+  "_flow_範本": {
+    "_說明": "單頁式流程的『簡易 flow』範本。要啟用時，把這整段改名為 flow（去掉底線）並把『替換成…』全部換成真實集保網頁的 CSS Selector（用 App 的『🔍 複製真實集保按鈕結構』取得元素清單）。流程：點進含股票代號的列表項目 → 依立場勾選每個議案 → 送出 → 確認 → 導向『查詢投票』明細頁 → 偵測到『議案表決情形』與條碼後截圖。注意：App 會在送出前先彈窗請使用者確認，這一步不能跳過。",
+    "url_includes": "stockservices.tdcc.com.tw",
+    "list_item": "替換成列表項目的 CSS Selector，例如 tr.vote-row",
+    "open_button": "替換成列表項目裡『進入投票』按鈕的 Selector（沒有就整列點擊，這行可刪）",
+    "voted_text": "已投票",
+    "option_approve": "替換成『同意』選項的 Selector（每個議案都會被點）",
+    "option_reject": "替換成『不同意』選項的 Selector",
+    "option_abstain": "替換成『棄權』選項的 Selector",
+    "submit": "替換成『送出』按鈕的 Selector",
+    "confirm": "替換成『確認送出』按鈕的 Selector（沒有第二步確認就刪掉這行）",
+    "done_text": "投票完成",
+    "back_text": "返回列表",
+    "navigate_to_query_detail": {
+      "query_text": "查詢投票",
+      "item_selector": "替換成查詢投票列表中每一檔項目的 Selector（要含證券代號文字）",
+      "open_button": "替換成列表項目裡『明細』按鈕的 Selector（沒有就整列點擊，這行可刪）",
+      "ready_selector": "替換成明細頁條碼區塊特有元素的 Selector（和 ready_text 至少要有一個）",
+      "ready_text": "議案表決情形"
+    }
+  },
+
+  "_rules_範本": [
+    {
+      "_說明": "集保若是多頁式（每一步換一個網址），改用 rules，一頁一條規則；可與 flow 同時存在（flow 排前面）。指令 op：openItem（點列表項目）、chooseStance（依立場勾選，options 填 approve／reject／abstain 的 Selector）、click、clickText、waitFor、setValue。送出步驟加 \"submit\": true。導向查詢投票明細頁的那條規則 id 請寫 navigate_to_query_detail，並填 doneSelector／doneText。",
+      "id": "page1",
+      "urlIncludes": "stockservices.tdcc.com.tw/某個路徑",
+      "steps": [
+        { "op": "openItem", "selector": "替換成列表項目 Selector", "inner": "替換成項目內按鈕 Selector", "votedText": "已投票" },
+        { "op": "chooseStance", "options": { "approve": "替換成Selector", "reject": "替換成Selector", "abstain": "替換成Selector" } },
+        { "op": "click", "selector": "替換成送出鈕 Selector", "submit": true }
+      ],
+      "doneSelector": "替換成投完特徵元素 Selector",
+      "doneText": "投票完成"
+    }
+  ],
+
+  "rules": []
+}

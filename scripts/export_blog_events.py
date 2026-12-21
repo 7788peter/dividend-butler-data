@@ -42,6 +42,15 @@ ebs.ODD["evote"] = ("零股可領（須電投）", "warn")
 ebs.ODD["any"] = ("不限股數皆發", "ok")
 ebs.ODD["min1000"] = ("僅限千股以上", "no")
 ODD_CAN_CLAIM = ("yes", "evote", "any")
+# 集保 eGift 標籤：odd_lot＝零股也可線上領；thousand_only＝限千股以上；unknown＝已列名單但零股資格未明（依公告）
+# 對應 App 的 egiftType；文字與 App 的 egiftGuide.ts 保持一致
+EGIFT = {
+    "odd_lot": ("eGift 零股線上領", "ok"),
+    "thousand_only": ("eGift 限千股", "info"),
+    "unknown": ("eGift 線上領（零股依公告）", "warn"),
+}
+EGIFT_URL = "https://stockservices.tdcc.com.tw/evote/index.html"
+EGIFT_INFO_URL = "https://www.tdcc.com.tw/portal/zh/page/show/4028c0b49a3498b0019a9519a4b80137"
 ODD_NOTICE = "零股資格為歷年慣例整理參考，實際仍以各公司當年度開會通知書公告為準。"
 
 SOUVENIR_NOTICE = "歷史整理參考，非官方資料，實際以各公司公告為準。"
@@ -57,6 +66,7 @@ EXTRA_CSS = """
 .ark-post .filter{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0;padding:10px;background:#f3f4f6;border-radius:10px}
 .ark-post .filter input[type=search]{flex:1 1 220px;min-width:0;padding:9px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:16px}
 .ark-post .filter label{white-space:nowrap}
+.ark-post .tag.info{background:#dbeafe;color:#1e40af}
 .ark-post .filter .cnt{color:#4b5563;font-size:.9em}
 """
 
@@ -93,34 +103,71 @@ def split_souvenirs(souvenirs, this_year):
     return ok, excluded
 
 
+def egift_map(souvenirs):
+    """代號 → eGift 資料。來源：souvenirs.json 頂層 egift 清單，以及品項上的 egiftType。格式不合的略過。"""
+    out = {}
+    for e in souvenirs.get("egift", []) or []:
+        if isinstance(e, dict) and isinstance(e.get("code"), str) and e.get("egiftType") in EGIFT:
+            out[e["code"]] = e
+    for it in souvenirs.get("items", []):
+        if isinstance(it, dict) and it.get("egiftType") in EGIFT and isinstance(it.get("code"), str):
+            out.setdefault(it["code"], {"code": it["code"], "name": it.get("name", ""), "egiftType": it["egiftType"], "year": it.get("year"), "note": it.get("note", ""), "sources": it.get("sources", [])})
+    return out
+
+
 def odd_key(it):
     k = it.get("oddLotDetail") if it.get("oddLotDetail") in ebs.ODD else it.get("oddLot")
     return k if k in ebs.ODD else "unknown"
 
 
-FILTER_JS = """(function(){var q=document.getElementById('ark-q'),c=document.getElementById('ark-odd'),n=document.getElementById('ark-n');
+FILTER_JS = """(function(){var q=document.getElementById('ark-q'),c=document.getElementById('ark-odd'),g=document.getElementById('ark-eg'),n=document.getElementById('ark-n');
 if(!q){return;}
-function run(){var k=q.value.trim().toLowerCase(),o=c.checked,v=0;
+function run(){var k=q.value.trim().toLowerCase(),o=c.checked,e=g.checked,v=0;
 document.querySelectorAll('.ark-post tr[data-s]').forEach(function(r){
 var a=(!k||r.getAttribute('data-s').toLowerCase().indexOf(k)>-1);
 var b=(!o||r.getAttribute('data-odd')==='1');
-var m=a?b:false;r.style.display=m?'':'none';if(m){v++;}});
+var d=(!e||r.getAttribute('data-eg')==='1');
+var m=a&&b&&d;r.style.display=m?'':'none';if(m){v++;}});
 document.querySelectorAll('.ark-post .yr').forEach(function(w){
 var s=0;w.querySelectorAll('tr[data-s]').forEach(function(r){if(r.style.display!=='none'){s++;}});
 w.style.display=s?'':'none';});
 n.textContent='符合 '+v+' 筆';}
-q.addEventListener('input',run);c.addEventListener('change',run);run();})();"""
+q.addEventListener('input',run);c.addEventListener('change',run);g.addEventListener('change',run);run();})();"""
 
 
 def render_filter():
     return ('<div class="filter"><input type="search" id="ark-q" placeholder="輸入股票代號、公司名稱或紀念品關鍵字" aria-label="搜尋紀念品">'
-            '<label><input type="checkbox" id="ark-odd"> 只看零股可領</label><span class="cnt" id="ark-n"></span></div>'
+            '<label><input type="checkbox" id="ark-odd"> 只看零股可領</label>'
+            '<label><input type="checkbox" id="ark-eg"> 只看集保 eGift 線上領</label><span class="cnt" id="ark-n"></span></div>'
             f'<script>{FILTER_JS}</script>')
 
 
-def render_history(ok):
+def egift_tag(eg):
+    label, cls = EGIFT[eg["egiftType"]]
+    return f'<span class="tag {cls}">{esc(label)}</span>'
+
+
+def render_egift_section(eg_map):
+    """eGift 公司清單（含沒有歷年紀念品資料的公司）；列也帶 data-s／data-eg，受同一組搜尋與篩選控制"""
+    if not eg_map:
+        return ""
+    rows = []
+    for code in sorted(eg_map):
+        e = eg_map[code]
+        srcs = " ".join(link(u, str(n + 1)) for n, u in enumerate(e.get("sources", [])) if isinstance(u, str) and u.startswith("https://"))
+        hay = f'{code} {e.get("name", "")} eGift 集保 電子禮券'
+        odd = 1 if e["egiftType"] == "odd_lot" else 0
+        rows.append(f'<tr data-s="{esc(hay)}" data-odd="{odd}" data-eg="1"><td>{esc(code)} {esc(e.get("name", ""))}</td>'
+                    f'<td>{egift_tag(e)}</td><td>{esc(e.get("note", ""))}</td><td>{srcs}</td></tr>')
+    return ('<div class="yr"><div class="tbl-title">集保 eGift 線上領公司（%d 檔）</div><div class="wrap"><table><thead><tr><th>公司</th><th>eGift</th>'
+            '<th>說明</th><th>來源</th></tr></thead><tbody>%s</tbody></table></div></div>' % (len(rows), "".join(rows)))
+
+
+def render_history(ok, eg_map=None):
+    eg_map = eg_map or {}
     if not ok:
-        return '<div class="empty">目前尚無已交叉比對確認的歷年紀念品資料，確認後會陸續補上。</div>'
+        empty = '<div class="empty">目前尚無已交叉比對確認的歷年紀念品資料，確認後會陸續補上。</div>'
+        return empty + (render_filter() + render_egift_section(eg_map) if eg_map else "")
     parts = []
     for year in sorted({i["year"] for i in ok}, reverse=True):
         rows = []
@@ -128,13 +175,26 @@ def render_history(ok):
             key = odd_key(it)
             label, cls = ebs.ODD[key]
             src = " ".join(link(u, str(n + 1)) for n, u in enumerate(it["sources"]) if u.startswith("https://"))
-            hay = f'{it["code"]} {it["name"]} {it["souvenir"]}'
-            rows.append(f'<tr data-s="{esc(hay)}" data-odd="{1 if key in ODD_CAN_CLAIM else 0}"><td>{esc(it["code"])} {esc(it["name"])}</td><td>{esc(it.get("month", ""))} 月</td>'
-                        f'<td>{esc(it["souvenir"])}</td><td><span class="tag {cls}">{label}</span></td><td>{src}</td></tr>')
+            eg = eg_map.get(it["code"])
+            hay = f'{it["code"]} {it["name"]} {it["souvenir"]}' + (" eGift 集保" if eg else "")
+            eg_cell = f' {egift_tag(eg)}' if eg else ""
+            rows.append(f'<tr data-s="{esc(hay)}" data-odd="{1 if key in ODD_CAN_CLAIM else 0}" data-eg="{1 if eg else 0}"><td>{esc(it["code"])} {esc(it["name"])}</td><td>{esc(it.get("month", ""))} 月</td>'
+                        f'<td>{esc(it["souvenir"])}</td><td><span class="tag {cls}">{label}</span>{eg_cell}</td><td>{src}</td></tr>')
         parts.append(f'<div class="yr"><div class="tbl-title">{year} 年（{len(rows)} 檔）</div><div class="wrap"><table><thead><tr><th>公司</th><th>股東會</th>'
                      f'<th>紀念品</th><th>零股資格</th><th>來源</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div></div>')
-    return '<p class="note">' + esc(ODD_NOTICE) + '</p>' + render_filter() + "".join(parts)
+    return '<p class="note">' + esc(ODD_NOTICE) + '</p>' + render_filter() + render_egift_section(eg_map) + "".join(parts)
 
+
+EGIFT_GUIDE_HTML = f"""
+<h2>集保 eGift 領取教學：免排隊線上領紀念品</h2>
+<p>集保結算所自 2026 年股東常會起提供「股東會紀念品電子化服務（eGift）」：完成電子投票後，符合公司設定的持股條件，就能在線上領電子禮券（多為超商商品卡），首年合作通路有 7-11、全家、LINE Pay、大魯閣與台灣高鐵。</p>
+<ol>
+<li>登入集保<a href="{EGIFT_URL}" rel="nofollow noopener" target="_blank">《股東e服務》電子投票平台</a>（或手機《集保e手掌握》App、證券商下單 App），系統會顯示「是否符合 eGift 發放資格（Y）」與「eGift 領取日」。</li>
+<li>完成電子投票，而且<b>沒有交付委託書</b>：同時電投又交委託書，電投會失效，不能領 eGift，只能依公司公告到現場領實體紀念品。</li>
+<li>從 eGift 領取日起，在電子投票列表點「紀念品」，或到「電子投票」→「公司 eGift 專區」領取序號，再依通路說明兌換。</li>
+</ol>
+<div class="warn-box">集保系統內的 eGift 資料只保存到股東會隔年的 6 月 30 日，逾期自動刪除，請及早領取並兌換。零股能不能線上領由各公司決定：標「eGift 零股線上領」代表零股也可領；標「eGift 限千股」代表須持有千股以上，零股要領實體紀念品；標「零股依公告」代表尚無明確公開依據，請看開會通知書。登入與領取都在集保官方網站完成，請勿把帳號密碼交給任何第三方。官方說明：<a href="{EGIFT_INFO_URL}" rel="nofollow noopener" target="_blank">集保 eGift 專區</a>。</div>
+"""
 
 GUIDE_HTML = """
 <h2>領取紀念品攻略：四個關鍵日期</h2>
@@ -147,7 +207,7 @@ GUIDE_HTML = """
 """
 
 
-def render_souvenir_post(ok, rows, no_date, today, days, related_html):
+def render_souvenir_post(ok, rows, no_date, today, days, related_html, eg_map=None):
     upcoming = ebs.render_post(rows, today, days, len(no_date))
     # 沿用既有的「未來 N 天」區塊；這裡只取表格與說明，避免重複行動呼籲卡片與外層容器
     m = re.search(r"<h2>.*?</h2>.*?(?=<p class=\"note\">\s*最後買進日為依)", upcoming, re.S)
@@ -158,7 +218,8 @@ def render_souvenir_post(ok, rows, no_date, today, days, related_html):
 <div class="warn-box">{esc(SOUVENIR_NOTICE)}{esc(ebs.DISCLAIMER)}。</div>
 <h2>歷年發放紀念品實物清單</h2>
 <p>以下只收錄至少兩個公開來源品名一致的紀念品；來源不一致或只有單一來源的資料不列入。更新日期：{today.isoformat()}。</p>
-{render_history(ok)}
+{render_history(ok, eg_map)}
+{EGIFT_GUIDE_HTML}
 {GUIDE_HTML}
 {upcoming_block}
 {related_html}
@@ -344,6 +405,7 @@ def main():
         overrides = {}
 
     ok, excluded = split_souvenirs(souvenirs, today.year)
+    eg_map = egift_map(souvenirs)
     # 近 30 天最後買進日：只用已確認的資料，且使用當年度股東會日期
     rows, no_date = ebs.build_rows({"items": [i for i in ok]}, market, overrides, today, a.days)
     reductions, notices, cash, dropped = clean_events(market, today)
@@ -351,7 +413,7 @@ def main():
     out = pathlib.Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "blog_souvenir_guide.html").write_text(
-        render_souvenir_post(ok, rows, no_date, today, a.days, related("上市櫃減資與現金增資權益懶人包", a.events_post_url)), encoding="utf-8")
+        render_souvenir_post(ok, rows, no_date, today, a.days, related("上市櫃減資與現金增資權益懶人包", a.events_post_url), eg_map), encoding="utf-8")
     (out / "blog_capital_events.html").write_text(
         render_events_post(reductions, notices, cash, today, related("股東會紀念品歷年實物與零股領取攻略", a.souvenir_post_url)), encoding="utf-8")
     placeholders = [n for n, u in (("下載連結", ebs.APP_DOWNLOAD_URL), ("部落格連結", ebs.BLOG_URL)) if u.startswith("#")]

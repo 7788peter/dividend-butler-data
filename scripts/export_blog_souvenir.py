@@ -33,11 +33,11 @@ TAIPEI = datetime.timezone(datetime.timedelta(hours=8))
 # 佔位連結：App 上架、部落格網址確定後改這裡（輸出時會在檔案與標準輸出提醒還沒換）
 APP_DOWNLOAD_URL = "#app-download-placeholder"
 BLOG_URL = "#blog-placeholder"
-BLOG_NAME = "省錢精算師~邁向財富自由"
+BLOG_NAME = "配息管家（Dividend Butler）"
 APP_NAME = "配息管家"
 DISCLAIMER = "最後買進日為依交易所休市日推算之參考值，實際日期與發放條件以各公司公告為準"
 
-ODD = {"yes": ("零股可領", "ok"), "evote": ("零股須電投", "warn"), "no": ("零股不發放", "no"), "unknown": ("依公告", "unk")}
+ODD = {"yes": ("零股可領", "ok"), "evote": ("零股可領（須電投）", "warn"), "no": ("零股不發放", "no"), "unknown": ("依公告", "unk")}
 ODD_KEYS = tuple(ODD)
 
 

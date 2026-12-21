@@ -37,6 +37,13 @@ TAIPEI = ebs.TAIPEI
 esc, md, weekday = ebs.esc, ebs.md, ebs.weekday
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+# 零股資格標籤：evote／yes 沿用 App 的值；any（不限股數皆發）由 oddLotDetail 欄位提供，App 不讀這個欄位
+ebs.ODD["evote"] = ("零股可領（須電投）", "warn")
+ebs.ODD["any"] = ("不限股數皆發", "ok")
+ebs.ODD["min1000"] = ("僅限千股以上", "no")
+ODD_CAN_CLAIM = ("yes", "evote", "any")
+ODD_NOTICE = "零股資格為歷年慣例整理參考，實際仍以各公司當年度開會通知書公告為準。"
+
 SOUVENIR_NOTICE = "歷史整理參考，非官方資料，實際以各公司公告為準。"
 EVENTS_NOTICE = "資料來自證交所與上市櫃重大訊息公開資料；減資最後交易日為依停止買賣日與休市日推算，現金增資日期由公告文字自動解析，實際內容與日期請以公司公告為準。"
 GENERAL_NOTICE = "本文為公開資訊整理，不構成任何投資建議，投資前請自行評估並查證公司公告。"
@@ -47,6 +54,10 @@ EXTRA_CSS = """
 .ark-post .warn-box{background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:10px 14px;color:#92400e;margin:12px 0;font-size:.95em}
 .ark-post ul{padding-left:1.3em}.ark-post li{margin:.3em 0}
 .ark-post .related{margin-top:14px;font-size:.95em}
+.ark-post .filter{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0;padding:10px;background:#f3f4f6;border-radius:10px}
+.ark-post .filter input[type=search]{flex:1 1 220px;min-width:0;padding:9px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:16px}
+.ark-post .filter label{white-space:nowrap}
+.ark-post .filter .cnt{color:#4b5563;font-size:.9em}
 """
 
 
@@ -82,6 +93,31 @@ def split_souvenirs(souvenirs, this_year):
     return ok, excluded
 
 
+def odd_key(it):
+    k = it.get("oddLotDetail") if it.get("oddLotDetail") in ebs.ODD else it.get("oddLot")
+    return k if k in ebs.ODD else "unknown"
+
+
+FILTER_JS = """(function(){var q=document.getElementById('ark-q'),c=document.getElementById('ark-odd'),n=document.getElementById('ark-n');
+if(!q){return;}
+function run(){var k=q.value.trim().toLowerCase(),o=c.checked,v=0;
+document.querySelectorAll('.ark-post tr[data-s]').forEach(function(r){
+var a=(!k||r.getAttribute('data-s').toLowerCase().indexOf(k)>-1);
+var b=(!o||r.getAttribute('data-odd')==='1');
+var m=a?b:false;r.style.display=m?'':'none';if(m){v++;}});
+document.querySelectorAll('.ark-post .yr').forEach(function(w){
+var s=0;w.querySelectorAll('tr[data-s]').forEach(function(r){if(r.style.display!=='none'){s++;}});
+w.style.display=s?'':'none';});
+n.textContent='符合 '+v+' 筆';}
+q.addEventListener('input',run);c.addEventListener('change',run);run();})();"""
+
+
+def render_filter():
+    return ('<div class="filter"><input type="search" id="ark-q" placeholder="輸入股票代號、公司名稱或紀念品關鍵字" aria-label="搜尋紀念品">'
+            '<label><input type="checkbox" id="ark-odd"> 只看零股可領</label><span class="cnt" id="ark-n"></span></div>'
+            f'<script>{FILTER_JS}</script>')
+
+
 def render_history(ok):
     if not ok:
         return '<div class="empty">目前尚無已交叉比對確認的歷年紀念品資料，確認後會陸續補上。</div>'
@@ -89,13 +125,15 @@ def render_history(ok):
     for year in sorted({i["year"] for i in ok}, reverse=True):
         rows = []
         for it in (i for i in ok if i["year"] == year):
-            label, cls = ebs.ODD[it.get("oddLot") if it.get("oddLot") in ebs.ODD_KEYS else "unknown"]
+            key = odd_key(it)
+            label, cls = ebs.ODD[key]
             src = " ".join(link(u, str(n + 1)) for n, u in enumerate(it["sources"]) if u.startswith("https://"))
-            rows.append(f'<tr><td>{esc(it["code"])} {esc(it["name"])}</td><td>{esc(it.get("month", ""))} 月</td>'
+            hay = f'{it["code"]} {it["name"]} {it["souvenir"]}'
+            rows.append(f'<tr data-s="{esc(hay)}" data-odd="{1 if key in ODD_CAN_CLAIM else 0}"><td>{esc(it["code"])} {esc(it["name"])}</td><td>{esc(it.get("month", ""))} 月</td>'
                         f'<td>{esc(it["souvenir"])}</td><td><span class="tag {cls}">{label}</span></td><td>{src}</td></tr>')
-        parts.append(f'<div class="tbl-title">{year} 年（{len(rows)} 檔）</div><div class="wrap"><table><thead><tr><th>公司</th><th>股東會</th>'
-                     f'<th>紀念品</th><th>零股資格</th><th>來源</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
-    return "".join(parts)
+        parts.append(f'<div class="yr"><div class="tbl-title">{year} 年（{len(rows)} 檔）</div><div class="wrap"><table><thead><tr><th>公司</th><th>股東會</th>'
+                     f'<th>紀念品</th><th>零股資格</th><th>來源</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div></div>')
+    return '<p class="note">' + esc(ODD_NOTICE) + '</p>' + render_filter() + "".join(parts)
 
 
 GUIDE_HTML = """

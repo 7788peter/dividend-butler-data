@@ -29,7 +29,7 @@ TWSE_HOLIDAYS = "https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule"
 def _get_json(url, ctx, timeout=40):
     req = urllib.request.Request(url, headers={"User-Agent": "dividend-butler/0.1", "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        return json.loads(resp.read().decode("utf-8-sig"))
 
 
 def roc_to_iso(s):

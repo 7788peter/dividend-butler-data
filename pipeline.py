@@ -286,7 +286,11 @@ def fetch_rows(name, offline_dir):
     req = urllib.request.Request(src.get("base", OPENAPI) + src["path"],
                                  headers={"User-Agent": "dividend-butler/0.1", "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=src.get("timeout", 30), context=ssl_context()) as resp:  # 每個資料集每天只抓一次
-        rows = json.loads(resp.read().decode("utf-8"))
+        text = resp.read().decode("utf-8-sig")  # 去掉開頭的 BOM
+    if text.lstrip()[:1] in ("[", "{"):
+        rows = json.loads(text)
+    else:  # 部分 OpenAPI（例如 t187ap38_L）有時不論 Accept 標頭，直接回 CSV
+        rows = list(csv.DictReader(io.StringIO(text, newline="")))
     if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
         raise RuntimeError(f"{name}: OpenAPI 回傳格式不是預期的清單")
     return rows

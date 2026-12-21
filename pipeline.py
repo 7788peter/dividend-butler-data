@@ -19,6 +19,7 @@ import re
 import sqlite3
 import ssl
 import sys
+import time
 import urllib.request
 
 OPENAPI = "https://openapi.twse.com.tw/v1"
@@ -243,6 +244,35 @@ def ssl_context():
     return ctx
 
 
+def fetch_csv_url(name, src, attempts=3, wait=(5, 20)):
+    """下載 CSV。伺服器偶爾會回 HTML（維護頁、擋機房 IP）而不是 CSV，所以：
+    用一般瀏覽器的標頭、回應不像 CSV 就重試（最多 attempts 次），最後失敗時把回應開頭寫進錯誤訊息，方便從 Actions 警告判斷原因。"""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 dividend-butler/0.1",
+        "Accept": "text/csv,application/csv,text/plain;q=0.9,*/*;q=0.5",
+        "Accept-Language": "zh-TW,zh;q=0.9",
+        "Referer": "https://data.gov.tw/",
+    }
+    last = ""
+    for i in range(attempts):
+        try:
+            req = urllib.request.Request(src["csv_url"], headers=headers)
+            with urllib.request.urlopen(req, timeout=src.get("timeout", 30), context=ssl_context()) as resp:
+                text = resp.read().decode("utf-8-sig", errors="replace")
+            if text.lstrip().startswith("<") or "," not in text.split("\n", 1)[0]:
+                last = "回傳的不是 CSV：" + text[:120].replace("\n", " ")
+            else:
+                rows = list(csv.DictReader(io.StringIO(text, newline="")))
+                if rows:
+                    return rows
+                last = "CSV 沒有資料"
+        except Exception as e:
+            last = f"{type(e).__name__}: {e}"
+        if i < attempts - 1:
+            time.sleep(wait[min(i, len(wait) - 1)])
+    raise RuntimeError(f"{name}: 下載 CSV 失敗（試了 {attempts} 次）：{last}")
+
+
 def fetch_rows(name, offline_dir):
     src = SOURCES[name]
     if offline_dir:
@@ -252,12 +282,7 @@ def fetch_rows(name, offline_dir):
         with open(pathlib.Path(offline_dir) / src["json"], encoding="utf-8") as f:
             return json.load(f)
     if "csv_url" in src:  # 這份資料沒有 OpenAPI 端點，只有 data.gov.tw 列出的 CSV 下載網址
-        req = urllib.request.Request(src["csv_url"], headers={"User-Agent": "dividend-butler/0.1", "Accept": "text/csv"})
-        with urllib.request.urlopen(req, timeout=src.get("timeout", 30), context=ssl_context()) as resp:
-            rows = list(csv.DictReader(io.StringIO(resp.read().decode("utf-8-sig"), newline="")))
-        if not rows:
-            raise RuntimeError(f"{name}: CSV 沒有資料")
-        return rows
+        return fetch_csv_url(name, src)
     req = urllib.request.Request(src.get("base", OPENAPI) + src["path"],
                                  headers={"User-Agent": "dividend-butler/0.1", "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=src.get("timeout", 30), context=ssl_context()) as resp:  # 每個資料集每天只抓一次

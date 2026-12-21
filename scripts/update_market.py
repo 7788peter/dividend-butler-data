@@ -24,7 +24,9 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
 import pipeline  # noqa: E402
+import market_events  # noqa: E402
 
 DB_FILE = ROOT / "dividend.db"
 OUT_FILE = ROOT / "public" / "latest_market.json"
@@ -206,7 +208,12 @@ def main():
         return 1
 
     data = build_market(db, previous)
-    problems = sanity_check(db, data)
+    # 持股事件雷達（第 97 項）：減資與現金增資公告；來源失敗沿用上一版，不影響行情更新
+    if a.offline:
+        data["events"], data["closed_days"] = previous.get("events", {}), previous.get("closed_days", [])
+    else:
+        data["events"], data["closed_days"] = market_events.build_events(previous, datetime.datetime.now(TAIPEI).date(), pipeline.ssl_context(), warn)
+    problems = sanity_check(db, data) + market_events.check_events(data["events"], data["closed_days"])
     digest = data_digest(db)
     db.close()
     if problems:

@@ -1,10 +1,11 @@
 name: check-data-freshness
 
-# 每天台灣時間 07:30（UTC 23:30）檢查公開的 app-data.json 是不是當天更新的。
+# 每天台灣時間 11:45（UTC 03:45）檢查公開的 app-data.json 是不是當天更新的。
+# 電腦實際在約 10:00 發佈（2026-12 觀察），所以排在發佈與雲端備援（11:15）之後；電腦發佈時間改了，這裡要跟著調。
 # 沒更新、檔案壞掉或證券數量不足時，這個工作會失敗，GitHub 會寄信通知建立者。
 on:
   schedule:
-    - cron: "30 23 * * *"
+    - cron: "45 3 * * *"
   workflow_dispatch:
     inputs:
       simulate_stale:

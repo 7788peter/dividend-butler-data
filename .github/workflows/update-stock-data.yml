@@ -42,6 +42,20 @@ jobs:
       - name: Update database and JSON
         run: python scripts/update_market.py
 
+      # 紀念品部落格文章與人工核驗表（第 98 項）：失敗不擋行情更新；產出只放 Artifacts（保留 7 天），不 commit
+      - name: Export souvenir blog post and checklist
+        continue-on-error: true
+        run: python scripts/export_blog_souvenir.py
+
+      - name: Keep souvenir outputs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: souvenir-outputs
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Save database
         uses: actions/cache/save@v5
         with:

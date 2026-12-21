@@ -5,7 +5,8 @@
                 reduction            減資（證交所「減資恢復買賣參考價格」）：haltStart 停止買賣開始日、
                                      lastTradeDate 舊股最後交易日（停止買賣開始日的前一個交易日）、resumeDate 恢復買賣日
                 reduction_notice     重大訊息中含「減資」的公告（上櫃減資沒有穩定的結構化來源，用這個備援）
-                cash_increase_notice 重大訊息中含「現金增資」的公告（第一階段只提供公告，不含認購基準日與繳款日）
+                cash_increase_notice 重大訊息中含「現金增資」的公告；第二階段從「說明」全文抽出 recordDate 認股基準日、payStart／payEnd 繳款期間、
+                       price 認購價、ratio 每仟股認購股數（抽不到的欄位不寫，有抽到時 confidence = parsed）
   closed_days 證交所公布的休市日（YYYY-MM-DD，不含週六日）；App 與本檔都用它推算前一個交易日
 
 單一來源失敗不影響其他來源：沿用上一版 latest_market.json 裡的同類資料。
@@ -90,6 +91,78 @@ def fetch_reductions(ctx, today, closed):
 
 NOTICE_KEYS = (("現金增資", "cash_increase_notice"), ("減資", "reduction_notice"))
 
+# ---------- 現金增資說明全文解析（第 97 項第二階段）----------
+# 重大訊息的「說明」是自由文字。抽不到的欄位就不寫（不猜）；日期必須是完整的年月日。
+_DATE = r"((?:民國)?\d{2,4})\s*(?:年|/|-|\.)\s*(\d{1,2})\s*(?:月|/|-|\.)\s*(\d{1,2})\s*日?"
+_DATE7 = r"(\d{7})"
+
+
+def _norm_date(y, m, d):
+    y = y.replace("民國", "")
+    year = int(y) + (1911 if int(y) < 1000 else 0)
+    try:
+        return datetime.date(year, int(m), int(d)).isoformat()
+    except ValueError:
+        return None
+
+
+def _first_date(text):
+    m = re.search(_DATE, text)
+    if m:
+        return _norm_date(m.group(1), m.group(2), m.group(3)), m.end()
+    m = re.search(_DATE7, text)
+    if m:
+        t = m.group(1)
+        return _norm_date(t[:3], t[3:5], t[5:]), m.end()
+    return None, 0
+
+
+_CUT = re.compile(r"[。；;]|\s\d+\s*[.、．]|繳款|繳納|股款|認股基準日|認購基準日|增資基準日|發行價|認購價|認購比例|每\s*(?:仟|千|1000)\s*股")
+
+
+def _seg(text):
+    """只看標籤後面、下一個標籤之前的文字，避免把別的欄位的日期當成這個欄位的。"""
+    m = _CUT.search(text)
+    return text[:m.start()] if m else text
+
+
+def parse_cash_increase(text):
+    """回傳 {recordDate, payStart, payEnd, price, ratio} 中抽得到的欄位。
+    recordDate 認股（認購、增資）基準日；payStart／payEnd 股款繳納期間；price 每股認購價（元）；ratio 原股東每仟股認購股數。"""
+    out = {}
+    t = (text or "").replace("\r", " ").replace("\n", " ")
+    m = re.search(r"(?:認股|認購|增資)基準日\s*(?:[:：]|為)?\s*(.{0,30})", t)
+    if m:
+        d, _ = _first_date(_seg(m.group(1)))
+        if d:
+            out["recordDate"] = d
+    m = re.search(r"(?:繳款|繳納股款|股款繳納|股款繳款|繳款期間)[^:：\d]{0,8}[:：]?\s*(.{0,60})", t)
+    if m:
+        seg = _seg(m.group(1))
+        a, end = _first_date(seg)
+        if a:
+            rest = seg[end:]
+            b = None
+            if re.match(r"\s*(?:~|～|至|到|-|－|—)", rest):
+                b, _ = _first_date(rest)
+            out["payStart"] = a
+            out["payEnd"] = b or a
+    m = re.search(r"(?:認購價格|認購價|發行價格|發行價|每股發行價)[^\d]{0,12}(\d+(?:\.\d+)?)\s*元", t)
+    if m:
+        v = float(m.group(1))
+        if 0 < v < 10000:
+            out["price"] = v
+    m = re.search(r"每\s*(?:仟|千|1000)\s*股\s*(?:可)?\s*認[購股]\s*(?:新股\s*)?(\d+(?:\.\d+)?)\s*股", t)
+    if m:
+        v = float(m.group(1))
+        if 0 < v <= 1000:
+            out["ratio"] = v
+    if "payStart" in out and out["payStart"] > out["payEnd"]:
+        del out["payStart"], out["payEnd"]
+    if "recordDate" in out and "payEnd" in out and out["payEnd"] < out["recordDate"]:
+        del out["payStart"], out["payEnd"]  # 繳款不可能早於基準日：兩者其中一個抽錯，整組不用
+    return out
+
 
 def fetch_notices(ctx):
     """重大訊息中含減資、現金增資的公告。重大訊息只列最近幾天，所以靠每天累積。"""
@@ -104,10 +177,15 @@ def fetch_notices(ctx):
                 continue
             for word, typ in NOTICE_KEYS:
                 if word in subject:
-                    out.setdefault(code, []).append({
+                    ev = {
                         "type": typ, "market": market, "name": (r.get("公司名稱") or "").strip(),
                         "announcedDate": date, "subject": subject[:120],
-                    })
+                    }
+                    if typ == "cash_increase_notice":
+                        ev.update(parse_cash_increase(r.get("說明") or ""))
+                        if len(ev) > 5:
+                            ev["confidence"] = "parsed"
+                    out.setdefault(code, []).append(ev)
                     break  # 「現金增資」優先；不重複記同一則
     return out
 
@@ -144,17 +222,18 @@ def build_events(previous, today, ctx, warn):
     for code, rows in prev_events.items():  # 公告類事件逐日累積
         notices.setdefault(code, []).extend(r for r in rows if r["type"] != "reduction")
     cutoff = (today - datetime.timedelta(days=KEEP_DAYS)).isoformat()
+    drop = (today - datetime.timedelta(days=LOOKBACK_DAYS)).isoformat()
     for code, rows in notices.items():
         seen, kept = set(), []
         for r in rows:
-            if r["announcedDate"] >= cutoff and (code, *_key(r)) not in seen:
+            alive = r["announcedDate"] >= cutoff or (r.get("payEnd") or "") >= drop
+            if alive and (code, *_key(r)) not in seen:
                 seen.add((code, *_key(r)))
                 kept.append(r)
         if kept:
             merged.setdefault(code, []).extend(kept)
 
     # 減資事件：停止買賣前一天以前的舊事件（已過 7 天）不留
-    drop = (today - datetime.timedelta(days=LOOKBACK_DAYS)).isoformat()
     events = {}
     for code, rows in merged.items():
         rows = [r for r in rows if r["type"] != "reduction" or r["resumeDate"] >= drop]
@@ -185,6 +264,14 @@ def check_events(events, closed_days):
             elif t in ("reduction_notice", "cash_increase_notice"):
                 if not (isinstance(r.get("announcedDate"), str) and iso.match(r["announcedDate"])):
                     problems.append(f"{code} 公告日期格式不對：{r.get('announcedDate')!r}")
+                for k in ("recordDate", "payStart", "payEnd"):
+                    if k in r and not (isinstance(r[k], str) and iso.match(r[k])):
+                        problems.append(f"{code} 現金增資 {k} 格式不對：{r[k]!r}")
+                if "payStart" in r and "payEnd" in r and r["payStart"] > r["payEnd"]:
+                    problems.append(f"{code} 現金增資繳款期間顛倒：{r['payStart']} ~ {r['payEnd']}")
+                for k, hi in (("price", 10000), ("ratio", 1000)):
+                    if k in r and not (isinstance(r[k], (int, float)) and not isinstance(r[k], bool) and 0 < r[k] <= hi):
+                        problems.append(f"{code} 現金增資 {k} 不合理：{r[k]!r}")
             else:
                 problems.append(f"{code} 未知事件類型：{t!r}")
     return problems

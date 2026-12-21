@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 import pipeline  # noqa: E402
 import market_events  # noqa: E402
+import tax_params  # noqa: E402
 
 DB_FILE = ROOT / "dividend.db"
 OUT_FILE = ROOT / "public" / "latest_market.json"
@@ -213,6 +214,10 @@ def main():
         data["events"], data["closed_days"] = previous.get("events", {}), previous.get("closed_days", [])
     else:
         data["events"], data["closed_days"] = market_events.build_events(previous, datetime.datetime.now(TAIPEI).date(), pipeline.ssl_context(), warn)
+    # 年度綜所稅公開參數（財政部公告值，scripts/tax_params.py）：App 讀作稅務試算基準，沒有這個欄位時 App 用內建值
+    tp = tax_params.build_tax_params(datetime.datetime.now(TAIPEI).date(), previous, warn)
+    if tp:
+        data["tax_params"] = tp
     problems = sanity_check(db, data) + market_events.check_events(data["events"], data["closed_days"])
     digest = data_digest(db)
     db.close()

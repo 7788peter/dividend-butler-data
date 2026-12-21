@@ -38,7 +38,12 @@ jobs:
           key: market-db-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: market-db-
 
-      # 數值校驗失敗時腳本以代碼 1 結束，後面的步驟全部跳過
+      # 年度綜所稅參數表（財政部賦稅署公告值：級距門檻、免稅額、標準扣除額、薪資特別扣除額、股利可抵減上限）先驗證；
+      # 表有問題就在這裡失敗，不會把錯的稅務參數推給 App。新年度還沒補表時只會出現警告，並沿用最新一年。
+      - name: Check tax parameters
+        run: python scripts/tax_params.py --check
+
+      # 數值校驗失敗時腳本以代碼 1 結束，後面的步驟全部跳過（latest_market.json 會一併帶出 tax_params 區塊）
       - name: Update database and JSON
         run: python scripts/update_market.py
 

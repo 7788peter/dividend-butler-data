@@ -212,8 +212,9 @@ def main():
     # 持股事件雷達（第 97 項）：減資與現金增資公告；來源失敗沿用上一版，不影響行情更新
     if a.offline:
         data["events"], data["closed_days"] = previous.get("events", {}), previous.get("closed_days", [])
+        data["settle_only_days"] = previous.get("settle_only_days", [])
     else:
-        data["events"], data["closed_days"] = market_events.build_events(previous, datetime.datetime.now(TAIPEI).date(), pipeline.ssl_context(), warn)
+        data["events"], data["closed_days"], data["settle_only_days"] = market_events.build_events(previous, datetime.datetime.now(TAIPEI).date(), pipeline.ssl_context(), warn)
     # 年度綜所稅公開參數（財政部公告值，scripts/tax_params.py）：App 讀作稅務試算基準，沒有這個欄位時 App 用內建值
     tp = tax_params.build_tax_params(datetime.datetime.now(TAIPEI).date(), previous, warn)
     if tp:

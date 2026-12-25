@@ -2,12 +2,14 @@
 
 輸出給 latest_market.json 的兩個欄位：
   events      {代號: [事件, ...]}，事件 type 有三種：
-                reduction            減資（證交所「減資恢復買賣參考價格」）：haltStart 停止買賣開始日、
-                                     lastTradeDate 舊股最後交易日（停止買賣開始日的前一個交易日）、resumeDate 恢復買賣日
+                reduction            減資（證交所「減資預告表」，停牌後改由「恢復買賣參考價格」＋明細頁補）：
+                                     haltStart 停止買賣日期、lastTradeDate 舊股最後交易日（停止買賣日期的前一個交易日）、
+                                     resumeDate 恢復買賣日、refundPerShare 每股退還股款（有退款才寫）、source 來源表
                 reduction_notice     重大訊息中含「減資」的公告（上櫃減資沒有穩定的結構化來源，用這個備援）
                 cash_increase_notice 重大訊息中含「現金增資」的公告；第二階段從「說明」全文抽出 recordDate 認股基準日、payStart／payEnd 繳款期間、
                        price 認購價、ratio 每仟股認購股數（抽不到的欄位不寫，有抽到時 confidence = parsed）
   closed_days 證交所公布的休市日（YYYY-MM-DD，不含週六日）；App 與本檔都用它推算前一個交易日
+  settle_only_days 其中「市場無交易，僅辦理結算交割作業」的日子：不能買賣，但算 T+2 交割時要算
 
 單一來源失敗不影響其他來源：沿用上一版 latest_market.json 裡的同類資料。
 """
@@ -20,7 +22,10 @@ KEEP_DAYS = 90  # 公告類事件保留天數
 LOOKBACK_DAYS = 7
 LOOKAHEAD_DAYS = 180
 
-TWSE_REDUCTION = "https://www.twse.com.tw/exchangeReport/TWTAUU?response=json&startDate={s}&endDate={e}"
+TWSE_REDUCTION_PLAN = "https://www.twse.com.tw/rwd/zh/reducation/TWTAVU?response=json"
+TWSE_REDUCTION_RESUMED = "https://www.twse.com.tw/exchangeReport/TWTAUU?response=json&startDate={s}&endDate={e}"
+TWSE_REDUCTION_DETAIL = "https://www.twse.com.tw/rwd/zh/reducation/TWTAVUDetail?response=json&STK_NO={code}&FILE_DATE={d}"
+PLAN, RESUMED = "TWSE_PLAN", "TWSE_RESUMED"
 TWSE_NEWS = "https://openapi.twse.com.tw/v1/opendata/t187ap04_L"
 TPEX_NEWS = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O"
 TWSE_HOLIDAYS = "https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule"
@@ -34,7 +39,7 @@ def _get_json(url, ctx, timeout=40):
 
 def roc_to_iso(s):
     """'115/10/05' 或 '1151005' 轉成 '2026-10-05'；格式不對回 None。"""
-    s = (s or "").strip()
+    s = (s or "").strip().replace("年", "/").replace("月", "/").replace("日", "")
     m = re.fullmatch(r"(\d{2,3})/(\d{1,2})/(\d{1,2})", s) or re.fullmatch(r"(\d{2,3})(\d{2})(\d{2})", s)
     if not m:
         return None
@@ -45,14 +50,16 @@ def roc_to_iso(s):
 
 
 def fetch_closed_days(ctx):
-    """證交所休市日。「開始交易日」「最後交易日」是有交易的日子，不算休市。"""
-    out = set()
+    """回傳 (休市日, 其中僅辦理結算交割的日子)。「開始交易日」「最後交易日」是有交易的日子，不算休市。"""
+    closed, settle_only = set(), set()
     for r in _get_json(TWSE_HOLIDAYS, ctx):
         name = r.get("Name", "")
         d = roc_to_iso(r.get("Date"))
         if d and "開始交易日" not in name and "最後交易日" not in name:
-            out.add(d)
-    return out
+            closed.add(d)
+            if "僅辦理結算交割" in name:
+                settle_only.add(d)
+    return closed, settle_only
 
 
 def prev_trading_day(day, closed):
@@ -62,31 +69,108 @@ def prev_trading_day(day, closed):
     return d.isoformat()
 
 
-def fetch_reductions(ctx, today, closed):
+def _table(url, ctx, need):
+    """證交所表格 → [{欄名: 文字}]。狀態或欄位不對就丟例外。"""
+    j = _get_json(url, ctx)
+    if "沒有符合條件" in str(j.get("stat")):
+        return []  # 查詢期間內沒有任何一筆，不是來源壞掉
+    if j.get("stat") != "OK":
+        raise RuntimeError(f"stat={j.get('stat')!r}")
+    fields = [str(f).strip().rstrip("：") for f in j["fields"]]
+    missing = [n for n in need if n not in fields]
+    if missing:
+        raise RuntimeError(f"欄位變了，缺 {missing}：{fields}")
+    return [{f: str(v).strip() for f, v in zip(fields, row)} for row in j["data"]]
+
+
+def _amount(text):
+    """'3.000000 元/股' → 3.0；沒有數字或不大於 0 回 None。"""
+    m = re.search(r"\d+(?:\.\d+)?", (text or "").replace(",", ""))
+    v = float(m.group(0)) if m else 0
+    return v if 0 < v <= 10000 else None
+
+
+def _reduction(row, halt, refund, source, closed):
+    resume = roc_to_iso(row["恢復買賣日期"])
+    if not halt or not resume or halt > resume:
+        return None
+    ev = {
+        "type": "reduction", "market": "TWSE", "name": row["名稱"],
+        "haltStart": halt, "lastTradeDate": prev_trading_day(halt, closed), "resumeDate": resume,
+        "reason": row["減資原因"], "confidence": "derived", "source": source,
+    }
+    if refund is not None:
+        ev["refundPerShare"] = refund
+    return ev
+
+
+def fetch_reduction_plan(ctx, closed, warn):
+    """減資預告表：停牌前就有資料，停止買賣日期與退款金額直接在表上。"""
+    out = {}
+    rows = _table(TWSE_REDUCTION_PLAN, ctx, ["停止買賣日期", "股票代號", "名稱", "恢復買賣日期", "減資原因", "每股退還股款(元)"])
+    for row in rows:
+        code = row["股票代號"]
+        ev = _reduction(row, roc_to_iso(row["停止買賣日期"]), _amount(row["每股退還股款(元)"]), PLAN, closed)
+        if code and ev:
+            out.setdefault(code, []).append(ev)
+        else:
+            warn(f"減資預告表有一列讀不懂：{row}")
+    return out
+
+
+def fetch_reductions_resumed(ctx, today, closed, warn):
+    """恢復買賣參考價表（停牌後才出現）。停止買賣日期與退款金額要查明細頁；
+    表上「詳細資料」的日期是明細頁的查詢鍵，不是停止買賣日。"""
     start = (today - datetime.timedelta(days=LOOKBACK_DAYS)).strftime("%Y%m%d")
     end = (today + datetime.timedelta(days=LOOKAHEAD_DAYS)).strftime("%Y%m%d")
-    j = _get_json(TWSE_REDUCTION.format(s=start, e=end), ctx)
-    if j.get("stat") != "OK":
-        raise RuntimeError(f"TWTAUU stat={j.get('stat')!r}")
-    fields = j["fields"]
-    need = ["恢復買賣日期", "股票代號", "名稱", "減資原因", "詳細資料"]
-    if any(n not in fields for n in need):
-        raise RuntimeError(f"TWTAUU 欄位變了：{fields}")
-    ix = {n: fields.index(n) for n in need}
+    rows = _table(TWSE_REDUCTION_RESUMED.format(s=start, e=end), ctx, ["恢復買賣日期", "股票代號", "名稱", "減資原因", "詳細資料"])
     out = {}
-    for row in j["data"]:
-        code = row[ix["股票代號"]].strip()
-        resume = roc_to_iso(row[ix["恢復買賣日期"]])
-        m = re.search(r"(\d{8})\s*$", row[ix["詳細資料"]])  # 詳細資料最後的日期 = 停止買賣開始日
-        if not code or not resume or not m:
+    for row in rows:
+        code = row["股票代號"]
+        m = re.search(r"(\d{8})\s*$", row["詳細資料"])
+        if not code or not m:
             continue
-        halt = f"{m.group(1)[:4]}-{m.group(1)[4:6]}-{m.group(1)[6:]}"
-        out.setdefault(code, []).append({
-            "type": "reduction", "market": "TWSE", "name": row[ix["名稱"]].strip(),
-            "haltStart": halt, "lastTradeDate": prev_trading_day(halt, closed), "resumeDate": resume,
-            "reason": row[ix["減資原因"]].strip(), "confidence": "derived",
-        })
+        try:
+            detail = _table(TWSE_REDUCTION_DETAIL.format(code=code, d=m.group(1)), ctx, ["停止買賣日期", "每股退還股款"])[0]
+        except Exception as e:
+            warn(f"{code} 減資明細查詢失敗：{e}")
+            continue
+        ev = _reduction(row, roc_to_iso(detail["停止買賣日期"]), _amount(detail["每股退還股款"]), RESUMED, closed)
+        if ev:
+            out.setdefault(code, []).append(ev)
     return out
+
+
+def build_reductions(prev_events, today, ctx, closed, warn):
+    """兩個來源加上一版合併。停牌後預告表可能就不再列出，所以上一版有 source 的事件要留著；
+    沒有 source 的舊事件停止買賣日期是錯的，不沿用。"""
+    fresh, plan_ok = {}, False
+    try:
+        for code, rows in fetch_reduction_plan(ctx, closed, warn).items():
+            fresh.setdefault(code, []).extend(rows)
+        plan_ok = True
+    except Exception as e:
+        warn(f"減資預告表來源失敗，沿用上一版：{e}")
+    try:
+        for code, rows in fetch_reductions_resumed(ctx, today, closed, warn).items():
+            have = {r["resumeDate"] for r in fresh.get(code, [])}
+            fresh.setdefault(code, []).extend(r for r in rows if r["resumeDate"] not in have)
+    except Exception as e:
+        warn(f"減資恢復買賣來源失敗，沿用上一版：{e}")
+
+    now = today.isoformat()
+    for code, rows in prev_events.items():
+        for r in rows:
+            if r["type"] != "reduction" or not r.get("source"):
+                continue
+            new = fresh.get(code, [])
+            if any(n["resumeDate"] == r["resumeDate"] or n["haltStart"] == r["haltStart"] for n in new):
+                continue
+            # 還沒停牌、預告表卻沒有了（取消或改期）：不留
+            if plan_ok and r["source"] == PLAN and r["haltStart"] > now:
+                continue
+            fresh.setdefault(code, []).append(r)
+    return {code: rows for code, rows in fresh.items() if rows}
 
 
 NOTICE_KEYS = (("現金增資", "cash_increase_notice"), ("減資", "reduction_notice"))
@@ -195,24 +279,19 @@ def _key(e):
 
 
 def build_events(previous, today, ctx, warn):
-    """回傳 (events, closed_days)。任何來源失敗就沿用上一版同類資料。"""
+    """回傳 (events, closed_days, settle_only_days)。任何來源失敗就沿用上一版同類資料。"""
     prev_events = previous.get("events", {})
     closed = set(previous.get("closed_days", []))
+    settle_only = set(previous.get("settle_only_days", []))
     try:
-        fetched = fetch_closed_days(ctx)
+        fetched, fetched_settle = fetch_closed_days(ctx)
         # 證交所只公布當年度或下一年度；舊的保留，新的加入
         closed |= fetched
+        settle_only |= fetched_settle
     except Exception as e:
         warn(f"休市日來源失敗，沿用上一版：{e}")
 
-    merged = {}
-    try:
-        for code, rows in fetch_reductions(ctx, today, closed).items():
-            merged.setdefault(code, []).extend(rows)
-    except Exception as e:
-        warn(f"減資來源失敗，沿用上一版：{e}")
-        for code, rows in prev_events.items():
-            merged.setdefault(code, []).extend(r for r in rows if r["type"] == "reduction")
+    merged = build_reductions(prev_events, today, ctx, closed, warn)
 
     notices = {}
     try:
@@ -240,7 +319,8 @@ def build_events(previous, today, ctx, warn):
         rows.sort(key=lambda r: (r["type"], r.get("lastTradeDate") or r["announcedDate"]))
         if rows:
             events[code] = rows
-    return dict(sorted(events.items())), sorted(d for d in closed if d >= (today - datetime.timedelta(days=30)).isoformat())
+    since = (today - datetime.timedelta(days=30)).isoformat()
+    return dict(sorted(events.items())), sorted(d for d in closed if d >= since), sorted(d for d in settle_only if d >= since)
 
 
 def check_events(events, closed_days):
@@ -261,6 +341,9 @@ def check_events(events, closed_days):
                     problems.append(f"{code} 減資日期格式不對：{ds}")
                 elif not (ds[1] < ds[0] <= ds[2]):
                     problems.append(f"{code} 減資日期順序不對：{ds}")
+                refund = r.get("refundPerShare")
+                if refund is not None and not (isinstance(refund, (int, float)) and 0 < refund <= 10000):
+                    problems.append(f"{code} 減資退款金額不合理：{refund!r}")
             elif t in ("reduction_notice", "cash_increase_notice"):
                 if not (isinstance(r.get("announcedDate"), str) and iso.match(r["announcedDate"])):
                     problems.append(f"{code} 公告日期格式不對：{r.get('announcedDate')!r}")

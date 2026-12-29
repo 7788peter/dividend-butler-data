@@ -1,0 +1,61 @@
+name: analyze-feedback
+
+# 每週一台灣時間 06:30（UTC 週日 22:30）分析用戶回饋，更新 FEEDBACK_ACTION_PLAN.md。
+# GitHub 的排程常會延後幾分鐘到幾十分鐘。
+# 設定（Settings → Secrets and variables → Actions）：
+#   Secrets：FEEDBACK_SHEET_CSV_URL、GEMINI_API_KEY 或 ANTHROPIC_API_KEY
+#   Variables：IOS_APP_ID、ANDROID_PACKAGE_NAME（不設用 com.dividendbutler.app）
+# 這個倉庫是公開的：報告（含遮蔽聯絡資料後的回饋原文）任何人都看得到。
+on:
+  schedule:
+    - cron: "30 22 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: analyze-feedback
+  cancel-in-progress: false
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: Asia/Taipei
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Analyze feedback
+        env:
+          FEEDBACK_SHEET_CSV_URL: ${{ secrets.FEEDBACK_SHEET_CSV_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          IOS_APP_ID: ${{ vars.IOS_APP_ID }}
+          ANDROID_PACKAGE_NAME: ${{ vars.ANDROID_PACKAGE_NAME }}
+        run: python scripts/analyze_feedback.py
+
+      # 只提交報告，不碰 /docs（GitHub Pages）
+      - name: Commit and push
+        run: |
+          if [ -z "$(git status --porcelain -- FEEDBACK_ACTION_PLAN.md)" ]; then
+            echo "No report change."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add FEEDBACK_ACTION_PLAN.md
+          git commit -m "docs(feedback): weekly action plan $(date +'%Y-%m-%d')"
+          git pull --rebase --autostash
+          git push

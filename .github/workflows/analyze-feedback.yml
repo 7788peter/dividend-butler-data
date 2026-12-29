@@ -5,7 +5,7 @@ name: analyze-feedback
 # 設定（Settings → Secrets and variables → Actions）：
 #   Secrets：FEEDBACK_SHEET_CSV_URL、GEMINI_API_KEY 或 ANTHROPIC_API_KEY
 #   Variables：IOS_APP_ID、ANDROID_PACKAGE_NAME（不設用 com.dividendbutler.app）
-# 這個倉庫是公開的：報告（含遮蔽聯絡資料後的回饋原文）任何人都看得到。
+# 這個倉庫是公開的，報告任何人都看得到：表單回覆只列統計與去識別化摘要，不引用原文；商店評論照原文引用。
 on:
   schedule:
     - cron: "30 22 * * 0"
